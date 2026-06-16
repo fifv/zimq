@@ -57,6 +57,9 @@ pub fn build(b: *std.Build) void {
     inline for (@typeInfo(@TypeOf(shared_values)).@"struct".fields) |field| {
         translate.defineCMacro(field.name, "");
     }
+    if (target.result.os.tag == .windows) {
+        translate.defineCMacro("ZMQ_STATIC", "");
+    }
     const libzmq_module = b.createModule(.{
         .root_source_file = translate.getOutput(),
         .target = target,
@@ -464,6 +467,18 @@ const freebsd_values = .{
     // `if_nametoindex` exists in `net/if.h`
     .HAVE_IF_NAMETOINDEX = {},
 };
+const windows_values = .{
+    // libzmq uses its bundled wepoll backend for Windows IPC support.
+    .ZMQ_IOTHREAD_POLLER_USE_EPOLL = 1,
+    .ZMQ_HAVE_WINDOWS = {},
+    .HAVE_POSIX_MEMALIGN = null,
+    .HAVE_STRNLEN = {},
+    .HAVE_IF_NAMETOINDEX = {},
+
+    // AF_UNIX is available in the Windows 10 SDK and newer.
+    .ZMQ_HAVE_IPC = {},
+    .ZMQ_HAVE_STRUCT_SOCKADDR_UN = {},
+};
 const gnu_libc_values = .{
     // `strlcpy` does not exit in `string.h`
     .ZMQ_HAVE_STRLCPY = null,
@@ -520,6 +535,9 @@ fn addPlatformValues(
         .freebsd => {
             config_header.addValues(freebsd_values);
         },
+        .windows => {
+            config_header.addValues(windows_values);
+        },
         else => {},
     }
 }
@@ -541,7 +559,7 @@ fn buildLibzmq(
     }, .{});
     // TODO: Support all the platforms that ZeroMQ supports
     switch (target.result.os.tag) {
-        .linux, .macos, .freebsd => {},
+        .linux, .macos, .freebsd, .windows => {},
         else => |tag| {
             const not_supported = b.addFail(b.fmt(
                 "{s} is not supported",
@@ -583,16 +601,31 @@ fn buildLibzmq(
     if (target.result.os.tag == .freebsd) {
         module.addCMacro("__BSD_VISIBLE", "1");
     }
+    if (target.result.os.tag == .windows) {
+        module.linkSystemLibrary("ws2_32", .{});
+        module.linkSystemLibrary("rpcrt4", .{});
+        module.linkSystemLibrary("iphlpapi", .{});
+        module.linkSystemLibrary("advapi32", .{});
+    }
     if (options.draft) {
         module.addCMacro("ZMQ_BUILD_DRAFT_API", "");
     }
     inline for (@typeInfo(@TypeOf(shared_values)).@"struct".fields) |field| {
         module.addCMacro(field.name, "");
     }
+    if (target.result.os.tag == .windows) {
+        module.addCMacro("ZMQ_STATIC", "");
+    }
     module.addCSourceFiles(.{
         .root = upstream.path("src"),
         .files = &zmq_source_files,
     });
+    if (target.result.os.tag == .windows) {
+        module.addCSourceFiles(.{
+            .root = upstream.path("external/wepoll"),
+            .files = &.{"wepoll.c"},
+        });
+    }
 
     return library;
 }
