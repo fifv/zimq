@@ -72,12 +72,45 @@ comptime {
 }
 
 test poll {
-    var items: [0]Item = .{};
-    _ = poll(&items, 0) catch {};
-
     if (is_windows) {
-        _ = ppoll(&items, 0, null) catch {};
+        const Context = @import("context.zig").Context;
+        const Message = @import("Message.zig");
+
+        const t = std.testing;
+
+        var context: *Context = try .init();
+        defer context.deinit();
+
+        const pull: *Socket = try .init(context, .pull);
+        defer pull.deinit();
+
+        const push: *Socket = try .init(context, .push);
+        defer push.deinit();
+
+        try pull.bind("inproc://poll-test");
+        try push.connect("inproc://poll-test");
+
+        var items = [_]Item{
+            .{ .socket = pull, .events = .in },
+        };
+
+        try t.expectEqual(@as(usize, 0), try poll(&items, 0));
+        try t.expect(!items[0].revents.pollin);
+
+        try push.sendSlice("hello", .{});
+
+        try t.expectEqual(@as(usize, 1), try poll(&items, 1000));
+        try t.expect(items[0].revents.pollin);
+
+        var msg: Message = .empty();
+        defer msg.deinit();
+
+        _ = try pull.recvMsg(&msg, .{});
+        try t.expectEqualStrings("hello", msg.slice());
     } else {
+        var items: [1]Item = .{.{}};
+        _ = poll(&items, 0) catch {};
+
         const sigmask: std.posix.sigset_t align(sigset_align) = std.posix.sigemptyset();
         _ = ppoll(&items, 0, &sigmask) catch {};
     }
